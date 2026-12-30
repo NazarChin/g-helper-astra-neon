@@ -3,9 +3,6 @@ using GHelper.Helpers;
 using GHelper.Input;
 using GHelper.Peripherals;
 using GHelper.Peripherals.Keyboard;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 using static GHelper.Helpers.DynamicLightingHelper;
 
 namespace GHelper.USB
@@ -87,12 +84,23 @@ namespace GHelper.USB
         static readonly int AURA_ZONES = 8;
         const byte LED_COUNT = 178;
 
-        private static AuraMode mode = AuraMode.AuraStatic;
+        private static volatile AuraMode mode = AuraMode.AuraStatic;
         private static AuraSpeed speed = AuraSpeed.Normal;
 
-        private static bool backlight = false;
-        private static bool initDirect = false;
-        public static bool sessionLock = false;
+        private static volatile bool backlight = false;
+        private static volatile bool initDirect = false;
+        public static volatile bool sessionLock = false;
+        private static readonly object ambientLock = new();
+        private static AmbientEngine? ambient;
+        private static volatile bool suspended;
+        private static volatile bool exiting, displayOff;
+        internal static bool AmbientPaused => exiting || sessionLock || suspended || displayOff;
+
+        internal static void SetDisplayOff(bool value)
+        {
+            displayOff = value;
+            InvalidateAmbient();
+        }
 
         public static Color Color1 = Color.White;
         public static Color Color2 = Color.Black;
@@ -236,7 +244,12 @@ namespace GHelper.USB
             get { return mode; }
             set
             {
-                mode = GetModes().ContainsKey(value) ? value : AuraMode.AuraStatic;
+                lock (ambientLock)
+                {
+                    mode = GetModes().ContainsKey(value) ? value : AuraMode.AuraStatic;
+                    if (mode != AuraMode.AMBIENT) StopAmbient();
+                }
+                PeripheralsProvider.UpdateAulaAmbient();
             }
         }
 
@@ -287,10 +300,6 @@ namespace GHelper.USB
             else if (Mode == AuraMode.BATTERY)
             {
                 CustomRGB.ApplyBattery();
-            }
-            else if (Mode == AuraMode.AMBIENT)
-            {
-                CustomRGB.ApplyAmbient();
             }
         }
 
@@ -432,6 +441,7 @@ namespace GHelper.USB
             {
                 if (!backlight) initDirect = true;
                 backlight = true;
+                lock (ambientLock) ambient?.Refresh();
                 if (Mode == AuraMode.GRADIENT || Mode == AuraMode.CUSTOM) ApplyAura();
             }
         }
@@ -924,6 +934,50 @@ namespace GHelper.USB
             AsusHid.Write(new List<byte[]> { AuraMessage(RearMode, RearColor, RearColor, _speed), MESSAGE_SET, MESSAGE_APPLY }, "Rear", AsusHid.REAR_LIGHT_PIDS);
         }
 
+        private static void StopAmbient()
+        {
+            ambient?.Dispose();
+            ambient = null;
+        }
+
+        internal static void ShutdownAmbient()
+        {
+            lock (ambientLock)
+            {
+                exiting = true;
+                StopAmbient();
+            }
+            PeripheralsProvider.UpdateAulaAmbient(shutdown: true);
+        }
+
+        internal static void InvalidateAmbient()
+        {
+            PeripheralsProvider.UpdateAulaAmbient();
+            AmbientHub.Rebind();
+        }
+
+        internal static void SuspendAmbient(bool value)
+        {
+            suspended = value;
+            InvalidateAmbient();
+        }
+
+        private static void StartAmbient()
+        {
+            lock (ambientLock)
+            {
+                if (exiting || Mode != AuraMode.AMBIENT) return;
+                StopAmbient();
+                ambient = new AmbientEngine(Speed, AppConfig.Get("aura_refresh", -1), isACPI, isStrix ? 8 : 1,
+                    () => backlight && !AmbientPaused && InputDispatcher.backlightActivity,
+                    (colors, init) =>
+                    {
+                        if (colors.Length == 1) ApplyDirect(colors[0], init);
+                        else ApplyDirect(colors, init);
+                    });
+            }
+        }
+
         public static void ApplyAura()
         {
             Mode = (AuraMode)AppConfig.Get("aura_mode");
@@ -973,9 +1027,7 @@ namespace GHelper.USB
 
             if (Mode == AuraMode.AMBIENT)
             {
-                CustomRGB.ApplyAmbient(true);
-                timer.Interval = AppConfig.Get("aura_refresh", AppConfig.IsStrix() ? 100 : 300);
-                timer.Start();
+                StartAmbient();
                 return;
             }
 
@@ -1272,183 +1324,6 @@ namespace GHelper.USB
                 AsusHid.Write(new List<byte[]> { AuraMessage(AuraMode.AuraStatic, color, color, 0xeb), MESSAGE_APPLY, MESSAGE_SET });
                 if (isACPI) Program.acpi.TUFKeyboardRGB(AuraMode.AuraStatic, color, 0xeb);
             }
-
-            public static void ApplyAmbient(bool init = false)
-            {
-                if (!backlight || sessionLock) return;
-                if (AmbientData.IsMoveSize()) return;
-
-                var bound = Screen.GetBounds(Point.Empty);
-                bound.Y += bound.Height / 3;
-                bound.Height -= (int)Math.Round(bound.Height * (0.33f + 0.022f)); // cut 1/3 of the top screen + windows panel
-
-                Bitmap screen_low = AmbientData.CamptureScreen(bound, 512, 288);   //quality decreases greatly if it is less 512 ;
-                Bitmap screeb_pxl = AmbientData.ResizeImage(screen_low, 4, 2);     // 4x2 zone. top for keyboard and bot for lightbar;
-
-                int zones = AURA_ZONES;
-
-                if (isStrix) // laptop with lightbar
-                {
-                    var mid_left = ColorUtils.GetMidColor(screeb_pxl.GetPixel(0, 1), screeb_pxl.GetPixel(1, 1));
-                    var mid_right = ColorUtils.GetMidColor(screeb_pxl.GetPixel(2, 1), screeb_pxl.GetPixel(3, 1));
-
-                    AmbientData.Colors[4].RGB = ColorUtils.HSV.UpSaturation(screeb_pxl.GetPixel(1, 1)); // left bck
-                    AmbientData.Colors[5].RGB = ColorUtils.HSV.UpSaturation(mid_left);  // center left
-                    AmbientData.Colors[6].RGB = ColorUtils.HSV.UpSaturation(mid_right); // center right
-                    AmbientData.Colors[7].RGB = ColorUtils.HSV.UpSaturation(screeb_pxl.GetPixel(3, 1)); // right bck
-
-                    for (int i = 0; i < 4; i++) // keyboard
-                        AmbientData.Colors[i].RGB = ColorDim(ColorUtils.HSV.UpSaturation(screeb_pxl.GetPixel(i, 0)));
-                }
-                else
-                {
-                    zones = 1;
-                    AmbientData.Colors[0].RGB = ColorUtils.HSV.UpSaturation(ColorUtils.GetDominantColor(screeb_pxl), (float)0.3);
-                }
-
-                //screen_low.Save("big.jpg", ImageFormat.Jpeg);
-                //screeb_pxl.Save("small.jpg", ImageFormat.Jpeg);
-
-                screen_low.Dispose();
-                screeb_pxl.Dispose();
-
-                bool is_fresh = init;
-
-                for (int i = 0; i < zones; i++)
-                {
-                    if (AmbientData.result[i].ToArgb() != AmbientData.Colors[i].RGB.ToArgb()) is_fresh = true;
-                    AmbientData.result[i] = AmbientData.Colors[i].RGB;
-                }
-
-                if (is_fresh)
-                {
-                    if (isStrix) ApplyDirect(AmbientData.result, init);
-                    else ApplyDirect(AmbientData.result[0], init);
-                }
-
-            }
-
-            static class AmbientData
-            {
-                [DllImport("user32.dll")]
-                private static extern bool GetGUIThreadInfo(uint idThread, int[] gui);
-
-                public static bool IsMoveSize()
-                {
-                    int[] gui = new int[18];
-                    gui[0] = 72;
-                    return GetGUIThreadInfo(0, gui) && (gui[1] & 0x2) != 0; 
-                }
-
-                public enum StretchMode
-                {
-                    STRETCH_ANDSCANS = 1,
-                    STRETCH_ORSCANS = 2,
-                    STRETCH_DELETESCANS = 3,
-                    STRETCH_HALFTONE = 4,
-                }
-
-                [DllImport("user32.dll")]
-                private static extern IntPtr GetDesktopWindow();
-
-                [DllImport("user32.dll")]
-                private static extern IntPtr GetWindowDC(IntPtr hWnd);
-
-                [DllImport("gdi32.dll")]
-                private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
-
-                [DllImport("gdi32.dll")]
-                private static extern IntPtr CreateCompatibleBitmap(IntPtr hDC, int nWidth, int nHeight);
-
-                [DllImport("gdi32.dll")]
-                private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
-
-                [DllImport("user32.dll")]
-                private static extern bool ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
-                [DllImport("gdi32.dll")]
-                private static extern bool DeleteDC(IntPtr hdc);
-
-                [DllImport("gdi32.dll")]
-                private static extern bool DeleteObject(IntPtr hObject);
-
-                [DllImport("gdi32.dll")]
-                private static extern bool StretchBlt(IntPtr hdcDest, int nXOriginDest, int nYOriginDest,
-                int nWidthDest, int nHeightDest,
-                IntPtr hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc, Int32 dwRop);
-
-                [DllImport("gdi32.dll")]
-                static extern bool SetStretchBltMode(IntPtr hdc, StretchMode iStretchMode);
-
-                /// <summary>
-                /// Captures a screenshot. 
-                /// </summary>
-                public static Bitmap CamptureScreen(Rectangle rec, int out_w, int out_h)
-                {
-                    IntPtr desktop = GetDesktopWindow();
-                    IntPtr hdc = GetWindowDC(desktop);
-                    IntPtr hdcMem = CreateCompatibleDC(hdc);
-
-                    IntPtr hBitmap = CreateCompatibleBitmap(hdc, out_w, out_h);
-                    IntPtr hOld = SelectObject(hdcMem, hBitmap);
-                    SetStretchBltMode(hdcMem, StretchMode.STRETCH_DELETESCANS);
-                    StretchBlt(hdcMem, 0, 0, out_w, out_h, hdc, rec.X, rec.Y, rec.Width, rec.Height, 0x00CC0020);
-                    SelectObject(hdcMem, hOld);
-
-                    DeleteDC(hdcMem);
-                    ReleaseDC(desktop, hdc);
-                    var result = Image.FromHbitmap(hBitmap, IntPtr.Zero);
-                    DeleteObject(hBitmap);
-                    return result;
-                }
-
-                public static Bitmap ResizeImage(Image image, int width, int height)
-                {
-                    var destRect = new Rectangle(0, 0, width, height);
-                    var destImage = new Bitmap(width, height);
-
-                    destImage.SetResolution(image.HorizontalResolution, image.VerticalResolution);
-
-                    using (var graphics = Graphics.FromImage(destImage))
-                    {
-                        graphics.CompositingMode = CompositingMode.SourceCopy;
-                        graphics.CompositingQuality = CompositingQuality.HighQuality;
-                        graphics.InterpolationMode = InterpolationMode.Bicubic;
-                        graphics.SmoothingMode = SmoothingMode.None;
-                        graphics.PixelOffsetMode = PixelOffsetMode.None;
-
-                        using (var wrapMode = new ImageAttributes())
-                        {
-                            wrapMode.SetWrapMode(WrapMode.TileFlipXY);
-                            graphics.DrawImage(image, destRect, 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, wrapMode);
-                        }
-                    }
-
-                    return destImage;
-                }
-
-                static public Color[] result = new Color[AURA_ZONES];
-                static public ColorUtils.SmoothColor[] Colors = Enumerable.Repeat(0, AURA_ZONES).
-                    Select(h => new ColorUtils.SmoothColor()).ToArray();
-
-                public static Color GetMostUsedColor(Bitmap bitMap)
-                {
-                    var colorIncidence = new Dictionary<int, int>();
-                    for (var x = 0; x < bitMap.Size.Width; x++)
-                        for (var y = 0; y < bitMap.Size.Height; y++)
-                        {
-                            var pixelColor = bitMap.GetPixel(x, y).ToArgb();
-                            if (colorIncidence.Keys.Contains(pixelColor))
-                                colorIncidence[pixelColor]++;
-                            else
-                                colorIncidence.Add(pixelColor, 1);
-                        }
-                    return Color.FromArgb(colorIncidence.OrderByDescending(x => x.Value).ToDictionary(x => x.Key, x => x.Value).First().Key);
-                }
-            }
-
         }
-
     }
-
 }

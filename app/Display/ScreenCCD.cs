@@ -6,6 +6,46 @@ namespace GHelper.Display
     public class ScreenCCD
     {
 
+        public static Screen? GetInternalScreen()
+        {
+            const QDC flags = QDC.QDC_ONLY_ACTIVE_PATHS;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (GetDisplayConfigBufferSizes(flags, out int count, out int modeCount) != 0) return null;
+                var paths = new DISPLAYCONFIG_PATH_INFO[count];
+                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+                int error = QueryDisplayConfig(flags, ref count, paths, ref modeCount, modes, IntPtr.Zero);
+                if (error == 122) continue; // topology changed between calls
+                if (error != 0) return null;
+
+                string? configured = AppConfig.GetString("internal_display");
+                foreach (ref var path in paths.AsSpan(0, count))
+                {
+                    DISPLAYCONFIG_TARGET_DEVICE_NAME target = new();
+                    target.header.type = DISPLAYCONFIG_DEVICE_INFO_TYPE.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                    target.header.size = Marshal.SizeOf<DISPLAYCONFIG_TARGET_DEVICE_NAME>();
+                    target.header.adapterId = path.targetInfo.adapterId;
+                    target.header.id = path.targetInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref target) != 0) continue;
+                    if (target.outputTechnology is not (DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY.DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                        or DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY.DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED)
+                        && (string.IsNullOrWhiteSpace(configured) || !configured.Equals(target.monitorFriendlyDeviceName, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+
+                    DISPLAYCONFIG_SOURCE_DEVICE_NAME source = new();
+                    source.header.type = DISPLAYCONFIG_DEVICE_INFO_TYPE.DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                    source.header.size = Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>();
+                    source.header.adapterId = path.sourceInfo.adapterId;
+                    source.header.id = path.sourceInfo.id;
+                    if (DisplayConfigGetDeviceInfo(ref source) != 0) continue;
+                    var match = Screen.AllScreens.FirstOrDefault(s => s.DeviceName.Equals(source.viewGdiDeviceName, StringComparison.OrdinalIgnoreCase));
+                    if (match != null) return match;
+                }
+                break;
+            }
+            return null;
+        }
+
         public static bool GetHDRStatus(bool log = true) => GetHDRStatus(out _, log);
 
         public static bool IsHDR()

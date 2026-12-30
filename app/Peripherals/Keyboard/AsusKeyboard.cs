@@ -31,6 +31,7 @@ namespace GHelper.Peripherals.Keyboard
         public event EventHandler? ProfileChanged;
 
         private string? path;
+        protected string? DevicePath => path;
 
         protected byte reportId = 0x00;
 
@@ -413,7 +414,9 @@ namespace GHelper.Peripherals.Keyboard
             return response[6];
         }
 
-        public void ReadBattery()
+        protected void NotifyBatteryUpdated() => BatteryUpdated?.Invoke(this, EventArgs.Empty);
+
+        public virtual void ReadBattery()
         {
             if (!HasBattery() && !HasAutoPowerOff()) return;
 
@@ -437,7 +440,7 @@ namespace GHelper.Peripherals.Keyboard
                 }
 
                 Logger.WriteLine(GetDisplayName() + ": Got Battery Percentage " + Battery + "% - Charging:" + Charging);
-                BatteryUpdated?.Invoke(this, EventArgs.Empty);
+                NotifyBatteryUpdated();
             }
 
             if (HasAutoPowerOff() && ok && (response[7] <= 4 || response[7] == 0xFF))
@@ -711,7 +714,7 @@ namespace GHelper.Peripherals.Keyboard
         private int _streamingBusy;
 
         // software aura effects (heatmap / ambient / audio ...) stream a colour per frame: no ack, no save
-        public void WriteColorDirect(Color color)
+        public virtual void WriteColorDirect(Color color)
         {
             if (!HasRGB() || !IsDeviceReady || TestMode) return;
             if (Interlocked.CompareExchange(ref _streamingBusy, 1, 0) != 0) return;

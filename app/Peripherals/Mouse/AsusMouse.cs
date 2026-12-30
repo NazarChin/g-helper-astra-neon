@@ -219,7 +219,9 @@ namespace GHelper.Peripherals.Mouse
 
         public bool IsDeviceReady { get; protected set; }
 
-        private void SetDeviceReady(bool ready)
+        protected void NotifyBatteryUpdated() => BatteryUpdated?.Invoke(this, EventArgs.Empty);
+
+        protected void SetDeviceReady(bool ready)
         {
             bool notify = false;
             if (IsDeviceReady != ready)
@@ -300,7 +302,7 @@ namespace GHelper.Peripherals.Mouse
         }
 
 
-        public bool CanExport()
+        public virtual bool CanExport()
         {
             return true;
         }
@@ -841,7 +843,7 @@ namespace GHelper.Peripherals.Mouse
             this.LowBatteryWarning = lowBatteryWarning;
         }
 
-        public void ReadBattery()
+        public virtual void ReadBattery()
         {
             if (!HasBattery() && !HasAutoPowerOff())
             {
@@ -868,10 +870,7 @@ namespace GHelper.Peripherals.Mouse
 
                 Logger.WriteLine(GetDisplayName() + ": Got Battery Percentage " + Battery + "% - Charging:" + Charging);
 
-                if (BatteryUpdated is not null)
-                {
-                    BatteryUpdated(this, EventArgs.Empty);
-                }
+                NotifyBatteryUpdated();
             }
 
             if (HasAutoPowerOff())

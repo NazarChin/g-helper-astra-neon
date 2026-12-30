@@ -35,6 +35,7 @@ namespace GHelper.Peripherals
         {
             AppConfig.Set("keyboard_aura_sync", enabled ? 1 : 0);
             IsKeyboardAuraSync = enabled;
+            UpdateAulaAmbient();
         }
 
         public static void SetHeadsetAuraSync(bool enabled)
@@ -138,19 +139,50 @@ namespace GHelper.Peripherals
         public static void StreamMouseColor(Color color)
         {
             if (!IsAuraSync) return;
-            ForEachAsync(ConnectedMice, m => m.WriteColorDirect(color));
+            ForEachAsync(ConnectedMice, m => { if (m.HasRGB()) m.WriteColorDirect(color); });
         }
 
         public static void StreamKeyboardColor(Color color)
         {
             if (!IsKeyboardAuraSync) return;
-            ForEachAsync(ConnectedKeyboards, kb => kb.WriteColorDirect(color));
+            // F75 Ambient owns its primary-screen stream. Never enqueue laptop
+            // frames for the receiver (including frames queued across mode changes).
+            lock (_LOCK)
+            {
+                foreach (var kb in ConnectedKeyboards)
+                    if (kb is not AulaF75) Task.Run(() => kb.WriteColorDirect(color));
+            }
+        }
+
+        private static bool shuttingDown;
+
+        public static void ShutdownX3()
+        {
+            AttackSharkX3? x3;
+            lock (_LOCK)
+            {
+                shuttingDown = true;
+                x3 = ConnectedMice.OfType<AttackSharkX3>().FirstOrDefault();
+            }
+            x3?.Dispose();
+        }
+
+        public static void UpdateAulaAmbient(bool shutdown = false)
+        {
+            AulaF75? aula;
+            lock (_LOCK)
+            {
+                shuttingDown |= shutdown;
+                aula = ConnectedKeyboards.OfType<AulaF75>().FirstOrDefault();
+            }
+            if (shutdown) aula?.Dispose();
+            else aula?.UpdateAmbient();
         }
 
         public static void SyncMiceWithKeyboardAura()
         {
             if (!IsAuraSync) return;
-            ForEachAsync(ConnectedMice, m => m.SyncFromKeyboardAura(), "Failed to sync with keyboard aura");
+            ForEachAsync(ConnectedMice, m => { if (m.HasRGB()) m.SyncFromKeyboardAura(); }, "Failed to sync with keyboard aura");
         }
 
         public static void SyncHeadsetsWithAura()
@@ -181,6 +213,12 @@ namespace GHelper.Peripherals
 
             foreach (IPeripheral m in l)
             {
+                if (m is AttackSharkX3) continue; // passive COL03 listener
+                if (m is AulaF75 aula)
+                {
+                    aula.Refresh(force);
+                    continue;
+                }
                 if (!m.IsDeviceReady)
                 {
                     //Try to sync the device if that hasn't been done yet
@@ -233,7 +271,7 @@ namespace GHelper.Peripherals
             //Retry 3 times. Do not call this on main thread! It would block the UI
 
             int tries = 0;
-            while (!am.IsDeviceReady && tries < 3)
+            while (am is not AttackSharkX3 && !am.IsDeviceReady && tries < 3)
             {
                 Thread.Sleep(250);
                 Logger.WriteLine(am.GetDisplayName() + " synchronising. Try " + (tries + 1));
@@ -243,6 +281,11 @@ namespace GHelper.Peripherals
 
             lock (_LOCK)
             {
+                if (shuttingDown)
+                {
+                    am.Dispose();
+                    return;
+                }
                 ConnectedMice.Add(am);
             }
             Logger.WriteLine(am.GetDisplayName() + " added to the list: " + ConnectedMice.Count + " device are conneted.");
@@ -278,7 +321,7 @@ namespace GHelper.Peripherals
             }
 
             int tries = 0;
-            while (!kb.IsDeviceReady && tries < 3)
+            while (kb is not AulaF75 && !kb.IsDeviceReady && tries < 3)
             {
                 Thread.Sleep(250);
                 Logger.WriteLine(kb.GetDisplayName() + " synchronising. Try " + (tries + 1));
@@ -295,6 +338,11 @@ namespace GHelper.Peripherals
 
             lock (_LOCK)
             {
+                if (shuttingDown)
+                {
+                    kb.Dispose();
+                    return;
+                }
                 ConnectedKeyboards.Add(kb);
             }
             Logger.WriteLine(kb.GetDisplayName() + " added to the list: " + ConnectedKeyboards.Count + " keyboards are connected.");
@@ -313,6 +361,11 @@ namespace GHelper.Peripherals
             {
                 try
                 {
+                    if (kb is AulaF75 aula)
+                    {
+                        aula.Refresh(true);
+                        return;
+                    }
                     kb.ReadMultiLayout();
                     kb.ReadProfile();
                     if (IsKeyboardAuraSync) kb.SyncFromLaptopAura();
@@ -465,17 +518,31 @@ namespace GHelper.Peripherals
 
         private static void UpdateSettingsView()
         {
-            Program.settingsForm.Invoke(delegate
-            {
-                Program.settingsForm.VisualizePeripherals();
-            });
+            var form = Program.settingsForm;
+            if (form is not { IsHandleCreated: true, IsDisposed: false }) return;
+            try { form.BeginInvoke(form.VisualizePeripherals); }
+            catch (InvalidOperationException) { } // closing
         }
 
         private static List<HidDevice> asusHidDevices = new();
 
+        private static void DetectAttackShark()
+        {
+            try
+            {
+                var paths = AttackSharkX3Transport.FindDevice();
+                var current = SnapshotMice().OfType<AttackSharkX3>().FirstOrDefault();
+                if (current?.Paths == paths) return;
+                current?.Detach();
+                if (paths != null) Connect(new AttackSharkX3(paths));
+            }
+            catch (Exception ex) { Logger.WriteLine($"X3 detection: {ex.Message}"); }
+        }
+
         [MethodImpl(MethodImplOptions.Synchronized)]
         public static void DetectAllAsusMice()
         {
+            DetectAttackShark();
             asusHidDevices = DeviceList.Local.GetHidDevices(0x0B05).ToList();
 
             //Add one line for every supported mouse class here to support them.
@@ -586,6 +653,9 @@ namespace GHelper.Peripherals
             DetectKeyboard(new TUFK3GenIIMikuTG());
             DetectKeyboard(new TX98());
             DetectKeyboard(new ClaymoreII());
+
+            string? path = AulaF75Transport.FindPath();
+            if (path != null) Connect(new AulaF75(path));
         }
 
         [MethodImpl(MethodImplOptions.Synchronized)]

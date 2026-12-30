@@ -150,6 +150,7 @@ namespace GHelper
 
             // Subscribing for system power change events
             SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
 
             SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
@@ -244,6 +245,7 @@ namespace GHelper
                 ProcessHelper.KillSmartDisplayControl();
                 bool wasLocked = Aura.sessionLock;
                 Aura.sessionLock = false;
+                Aura.InvalidateAmbient();
                 if (!AppConfig.Is("skip_aura")) Aura.ApplyAura();
                 Task.Delay(2000).ContinueWith(_ =>
                 {
@@ -257,6 +259,7 @@ namespace GHelper
             {
                 Logger.WriteLine("Session:" + e.Reason.ToString());
                 Aura.sessionLock = true;
+                Aura.InvalidateAmbient();
             }
         }
 
@@ -392,10 +395,14 @@ namespace GHelper
 
         public static void OnChargerEvent() => SchedulePowerCheck();
 
+        private static void OnDisplaySettingsChanged(object? sender, EventArgs e) => AmbientHub.Rebind();
+
         private static void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
+            if (e.Mode == PowerModes.Resume) Aura.SuspendAmbient(false);
             if (e.Mode == PowerModes.Suspend)
             {
+                Aura.SuspendAmbient(true);
                 Logger.WriteLine("Power Mode Changed:" + e.Mode.ToString());
                 gpuControl.StandardModeFix();
                 modeControl.ShutdownReset();
@@ -474,6 +481,9 @@ namespace GHelper
 
         static void OnExit(object sender, EventArgs e)
         {
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            PeripheralsProvider.ShutdownX3();
+            Aura.ShutdownAmbient();
             if (trayIcon is not null)
             {
                 trayIcon.Visible = false;

@@ -1,6 +1,4 @@
-﻿using System.Runtime.CompilerServices;
-
-namespace GHelper.Helpers
+﻿namespace GHelper.Helpers
 {
     public class ColorUtils
     {
@@ -24,38 +22,6 @@ namespace GHelper.Helpers
             return Color.FromArgb((color1.R + color2.R) / 2,
                 (color1.G + color2.G) / 2,
                 (color1.B + color2.B) / 2);
-        }
-
-        public static Color GetDominantColor(Bitmap bmp)
-        {
-
-            //Used for tally
-            int r = 0;
-            int g = 0;
-            int b = 0;
-
-            int total = 0;
-
-            for (int x = 0; x < bmp.Width; x++)
-            {
-                for (int y = 0; y < bmp.Height; y++)
-                {
-                    Color clr = bmp.GetPixel(x, y);
-
-                    r += clr.R;
-                    g += clr.G;
-                    b += clr.B;
-
-                    total++;
-                }
-            }
-
-            //Calculate average
-            r /= total;
-            g /= total;
-            b /= total;
-
-            return Color.FromArgb(r, g, b);
         }
 
         public class HSV
@@ -126,68 +92,6 @@ namespace GHelper.Helpers
 
                 return new HSV { Hue = hue, Saturation = saturation, Value = value };
             }
-
-            public static Color UpSaturation(Color rgb, float increse = 0.2f) //make color more colored
-            {
-                if (rgb.R == rgb.G && rgb.G == rgb.B)
-                    return rgb;
-                var hsv_color = ToHSV(rgb);
-                hsv_color.Saturation = Math.Min(hsv_color.Saturation + increse, 1.00f);
-                return hsv_color.ToRGB();
-            }
-
-        }
-
-        public class SmoothColor
-        {
-            public Color RGB
-            {
-                get { return Interpolate(); }
-                set { clr = value; }
-            }
-
-            Color Interpolate()
-            {
-                clr_ = ColorInterpolator.InterpolateBetween(clr, clr_, smooth);
-                return clr_;
-            }
-
-            private float smooth = 0.65f; //smooth
-            private Color clr = new Color();
-            private Color clr_ = new Color();
-
-            static class ColorInterpolator
-            {
-                delegate byte ComponentSelector(Color color);
-                static ComponentSelector _redSelector = color => color.R;
-                static ComponentSelector _greenSelector = color => color.G;
-                static ComponentSelector _blueSelector = color => color.B;
-
-                public static Color InterpolateBetween(Color endPoint1, Color endPoint2, double lambda)
-                {
-                    if (lambda < 0 || lambda > 1)
-                        throw new ArgumentOutOfRangeException("lambda");
-
-                    if (endPoint1 != endPoint2)
-                    {
-                        return Color.FromArgb(
-                        InterpolateComponent(endPoint1, endPoint2, lambda, _redSelector),
-                        InterpolateComponent(endPoint1, endPoint2, lambda, _greenSelector),
-                        InterpolateComponent(endPoint1, endPoint2, lambda, _blueSelector)
-                        );
-                    }
-
-                    return endPoint1;
-                }
-
-                [MethodImpl(MethodImplOptions.AggressiveInlining)]
-                static byte InterpolateComponent(Color end1, Color end2, double lambda, ComponentSelector selector)
-                {
-                    return (byte)(selector(end1) + (selector(end2) - selector(end1)) * lambda);
-                }
-            }
-
         }
     }
-
 }

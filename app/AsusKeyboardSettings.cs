@@ -75,6 +75,12 @@ namespace GHelper
             labelKeys.Text = Properties.Strings.Keys;
             labelTestLayout.Text = Properties.Strings.TestLayout;
 
+            if (keyboard is AulaF75 aula)
+            {
+                SetupAula(aula);
+                return;
+            }
+
             foreach (var mode in supportedModes)
                 comboBoxLightingMode.Items.Add(lightingModeNames.TryGetValue(mode, out var name) ? name : mode.ToString());
 
@@ -398,6 +404,8 @@ namespace GHelper
                 }
             }
 
+            if (keyboard is AulaF75) bottom = LayoutAula(bottom, gap);
+
             bool hasOled = oled is not null;
             panelOled.Visible = hasOled;
 
@@ -636,11 +644,14 @@ namespace GHelper
             pictureBoxBatteryState.Visible = labelBatteryState.Visible = keyboard.HasBattery();
         }
 
+        private Image? batteryIcon;
+
         private void VisualizeBatteryState()
         {
             if (!keyboard.HasBattery()) return;
-            labelBatteryState.Text = keyboard.Battery + "%";
-            pictureBoxBatteryState.BackgroundImage = ControlHelper.TintImage(keyboard.Charging
+            labelBatteryState.Text = keyboard is AulaF75 aula ? aula.BatteryText : keyboard.Battery + "%";
+            batteryIcon?.Dispose();
+            pictureBoxBatteryState.BackgroundImage = batteryIcon = ControlHelper.TintImage(keyboard.Charging
                 ? Properties.Resources.icons8_ladende_batterie_48
                 : Properties.Resources.icons8_batterie_voll_geladen_48, foreMain);
         }
@@ -648,7 +659,15 @@ namespace GHelper
         private void Keyboard_BatteryUpdated(object? sender, EventArgs e)
         {
             if (Disposing || IsDisposed) return;
-            try { BeginInvoke(VisualizeBatteryState); } catch { }
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    VisualizeBatteryState();
+                    if (keyboard is AulaF75 aula && !loadingSettings) ShowAula(aula);
+                });
+            }
+            catch (InvalidOperationException) { }
         }
 
         private void Keyboard_Disconnect(object? sender, EventArgs e)
@@ -845,6 +864,7 @@ namespace GHelper
 
         private void AsusKeyboardSettings_FormClosing(object? sender, FormClosingEventArgs e)
         {
+            batteryIcon?.Dispose();
             keyboard.StopEventListener();
             keyboard.ProfileChanged -= Keyboard_ProfileChanged;
             keyboard.BatteryUpdated -= Keyboard_BatteryUpdated;

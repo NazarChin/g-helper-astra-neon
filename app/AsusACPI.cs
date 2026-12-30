@@ -251,6 +251,7 @@ public class AsusACPI
     private const uint FILE_SHARE_WRITE = 2;
 
     private IntPtr handle;
+    private readonly object ioLock = new();
 
     // Event handling attempt
 
@@ -388,23 +389,24 @@ public class AsusACPI
 
     public void Control(uint dwIoControlCode, byte[] lpInBuffer, byte[] lpOutBuffer)
     {
-
-        uint lpBytesReturned = 0;
-        DeviceIoControl(
-            handle,
-            dwIoControlCode,
-            lpInBuffer,
-            (uint)lpInBuffer.Length,
-            lpOutBuffer,
-            (uint)lpOutBuffer.Length,
-            ref lpBytesReturned,
-            IntPtr.Zero
-        );
+        // Share only the synchronous ioctl with sensor, hotkey and RGB callers.
+        // Buffer preparation, logging and the Ambient cooldown stay outside.
+        lock (ioLock)
+        {
+            if (!_connected) return;
+            uint lpBytesReturned = 0;
+            DeviceIoControl(handle, dwIoControlCode, lpInBuffer, (uint)lpInBuffer.Length,
+                lpOutBuffer, (uint)lpOutBuffer.Length, ref lpBytesReturned, IntPtr.Zero);
+        }
     }
 
     public void Close()
     {
-        CloseHandle(handle);
+        lock (ioLock)
+        {
+            if (_connected) CloseHandle(handle);
+            _connected = false;
+        }
     }
 
 

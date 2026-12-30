@@ -11,7 +11,9 @@ using GHelper.Mode;
 using GHelper.Peripherals;
 using GHelper.Peripherals.Headset;
 using GHelper.Peripherals.Keyboard;
+using GHelper.Peripherals.Keyboard.Models;
 using GHelper.Peripherals.Mouse;
+using GHelper.Peripherals.Mouse.Models;
 using GHelper.Properties;
 using GHelper.UI;
 using GHelper.USB;
@@ -286,7 +288,7 @@ namespace GHelper
             buttonAutoTDP.Click += ButtonAutoTDP_Click;
             buttonAutoTDP.BorderColor = colorTurbo;
 
-            Text = "G-Helper " + (ProcessHelper.IsUserAdministrator() ? "—" : "-") + " " + AppConfig.GetModelShort();
+            Text = "G-Helper by Astra Neon " + (ProcessHelper.IsUserAdministrator() ? "—" : "-") + " " + AppConfig.GetModelShort();
             TopMost = AppConfig.Is("topmost");
 
             //This will auto position the window again when it resizes. Might mess with position if people drag the window somewhere else.
@@ -804,12 +806,14 @@ namespace GHelper
                     {
                         case 0:
                             Logger.WriteLine("Monitor Power Off");
+                            Aura.SetDisplayOff(true);
                             Aura.SleepBrightness();
                             XGM.NotifyShutdown();
                             Program.hardwareOverlay?.SuspendForDisplayOff();
                             break;
                         case 1:
                             Logger.WriteLine("Monitor Power On");
+                            Aura.SetDisplayOff(false);
                             GPUModeControl.suspended = false;
                             Thread.Sleep(1000);
                             if (!Program.SetAutoModes(wakeup: true)) BatteryControl.AutoBattery();
@@ -1568,6 +1572,8 @@ namespace GHelper
 
         private void ButtonQuit_Click(object? sender, EventArgs e)
         {
+            PeripheralsProvider.ShutdownX3();
+            Aura.ShutdownAmbient();
             AsusLampArray.Release();
             matrixControl.Dispose();
             Close();
@@ -2129,7 +2135,7 @@ namespace GHelper
         private static List<IPeripheral> VisiblePeripherals()
         {
             List<IPeripheral> lp = PeripheralsProvider.AllPeripherals();
-            return lp.Count > 3 ? lp.OrderByDescending(p => p.IsDeviceReady).ToList() : lp;
+            return lp.Count > 3 ? lp.OrderByDescending(p => p is AulaF75 or AttackSharkX3).ThenByDescending(p => p.IsDeviceReady).ToList() : lp;
         }
 
         public void VisualizePeripherals()
@@ -2153,15 +2159,20 @@ namespace GHelper
                 bool ready = m.IsDeviceReady;
                 bool hasBat = m.HasBattery();
                 bool charging = ready && hasBat && m.Charging;
-                int level = (ready && hasBat) ? Math.Min(5, (m.Battery + 10) / 20) : -1;
-                bool showPercent = AppConfig.Is("mouse_battery") && ready && hasBat;
-                int cacheBattery = showPercent ? m.Battery : -1;
-                var state = (id, ready, charging, level, cacheBattery, b.ForeColor.ToArgb());
+                int level = (ready && hasBat && m.Battery >= 0) ? Math.Min(5, (m.Battery + 10) / 20) : -1;
+                bool showPercent = (m is AulaF75 || AppConfig.Is("mouse_battery")) && ready && hasBat;
+                var shark = m as AttackSharkX3;
+                int cacheBattery = showPercent || shark != null ? m.Battery : -1;
+                var state = (shark?.BatteryTip ?? id, ready, charging, level, cacheBattery, b.ForeColor.ToArgb());
 
                 if (b.Tag is ValueTuple<string, bool, bool, int, int, int> prev && prev.Equals(state) && b.Visible)
                     continue;
 
-                b.Text = showPercent ? id + "\n" + m.Battery + "%" : id;
+                b.Text = shark != null ? id + "\n" + shark.BatteryText :
+                    m is AulaF75 aula ? id + "\n" + aula.BatteryText :
+                    showPercent ? id + "\n" + m.Battery + "%" : id;
+                toolTip.SetToolTip(b, m is AulaF75 ? $"{id} \u2014 " + (ready
+                    ? $"{m.Battery}% ({(charging ? "Charging" : "Battery")})" : "Asleep") : shark?.BatteryTip);
 
                 Image? baseIcon = m.DeviceType() switch
                 {
@@ -2177,22 +2188,30 @@ namespace GHelper
                     // icon PNG may be wider than tall (baked-in right text padding); badge/bars anchor to the glyph square
                     int iw = Math.Min(baseIcon.Width, ih);
                     Image composed = ControlHelper.TintImage(baseIcon, b.ForeColor);
-                    if (!ready)
+                    void ReplaceLayer(Image next)
                     {
-                        composed = ControlHelper.OverlayBadge(composed, Properties.Resources.icons8_cancel_48, RForm.colorTurbo, iconWidth: iw, iconHeight: ih);
+                        if (!ReferenceEquals(next, composed)) composed.Dispose();
+                        composed = next;
                     }
-                    else if (hasBat)
+                    if (!ready && (shark == null || shark.Sleeping))
+                    {
+                        ReplaceLayer(ControlHelper.OverlayBadge(composed, Properties.Resources.icons8_cancel_48, RForm.colorTurbo, iconWidth: iw, iconHeight: ih));
+                    }
+                    else if (hasBat && (charging || level >= 0))
                     {
                         if (charging)
-                            composed = ControlHelper.OverlayBadge(composed, Properties.Resources.icons8_flash_48, RForm.colorEco, iconWidth: iw, iconHeight: ih);
+                            ReplaceLayer(ControlHelper.OverlayBadge(composed, Properties.Resources.icons8_flash_48, RForm.colorEco, iconWidth: iw, iconHeight: ih));
 
                         Color barColor = level <= 1 ? colorTurbo
                                        : level <= 3 ? colorStandard
                                        : colorEco;
-                        composed = ControlHelper.OverlayChargeBars(composed, level, 5, barColor, iconWidth: iw, iconHeight: ih);
+                        if (level >= 0) ReplaceLayer(ControlHelper.OverlayChargeBars(composed, level, 5, barColor, iconWidth: iw, iconHeight: ih));
                     }
 
-                    b.Image = ControlHelper.ResizeImage(composed, ControlHelper.Scale);
+                    ReplaceLayer(ControlHelper.ResizeImage(composed, ControlHelper.Scale));
+                    var previousIcon = b.Tag is null ? null : b.Image;
+                    b.Image = composed;
+                    previousIcon?.Dispose();
                 }
 
                 b.Tag = state;
@@ -2212,7 +2231,7 @@ namespace GHelper
             int index = 0;
             if (sender == buttonPeripheral2) index = 1;
             if (sender == buttonPeripheral3) index = 2;
-            IPeripheral iph = VisiblePeripherals().ElementAt(index);
+            IPeripheral? iph = VisiblePeripherals().ElementAtOrDefault(index);
 
 
             if (iph is null)
@@ -2223,7 +2242,8 @@ namespace GHelper
             if (!iph.IsDeviceReady)
             {
                 //Refresh battery on hover if the device is marked as "Not Ready"
-                iph.ReadBattery();
+                if (iph is AulaF75 aula) Task.Run(() => aula.Refresh(true));
+                else iph.ReadBattery();
             }
         }
 
@@ -2251,7 +2271,7 @@ namespace GHelper
             if (sender == buttonPeripheral2) index = 1;
             if (sender == buttonPeripheral3) index = 2;
 
-            IPeripheral iph = VisiblePeripherals().ElementAt(index);
+            IPeripheral? iph = VisiblePeripherals().ElementAtOrDefault(index);
 
             if (iph is null)
             {
@@ -2262,7 +2282,7 @@ namespace GHelper
             if (iph.DeviceType() == PeripheralType.Mouse)
             {
                 AsusMouse? am = iph as AsusMouse;
-                if (am is null || !am.IsDeviceReady)
+                if (am is null || (am is not AttackSharkX3 && !am.IsDeviceReady))
                 {
                     //Should not happen if all device classes are implemented correctly. But better safe than sorry.
                     return;
@@ -2285,7 +2305,7 @@ namespace GHelper
             if (iph.DeviceType() == PeripheralType.Keyboard)
             {
                 AsusKeyboard? kb = iph as AsusKeyboard;
-                if (kb is null || !kb.IsDeviceReady)
+                if (kb is null || (kb is not AulaF75 && !kb.IsDeviceReady))
                 {
                     return;
                 }

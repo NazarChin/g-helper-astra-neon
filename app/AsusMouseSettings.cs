@@ -1,5 +1,6 @@
 ﻿using GHelper.Peripherals;
 using GHelper.Peripherals.Mouse;
+using GHelper.Peripherals.Mouse.Models;
 using GHelper.UI;
 
 namespace GHelper
@@ -29,6 +30,12 @@ namespace GHelper
         public AsusMouseSettings(AsusMouse mouse)
         {
             this.mouse = mouse;
+            if (mouse is AttackSharkX3 x3)
+            {
+                dpiButtons = new RButton[6];
+                SetupAttackShark(x3);
+                return;
+            }
             InitializeComponent();
 
             dpiButtons = new RButton[] { buttonDPI1, buttonDPI2, buttonDPI3, buttonDPI4 };
