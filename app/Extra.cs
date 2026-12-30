@@ -764,6 +764,7 @@ namespace GHelper
             else
                 AppConfig.Set("keyboard_brightness", sliderBrightness.Value);
 
+            if (sliderBrightness.Value > 0) InputDispatcher.backlightActivity = true;
             Aura.ApplyBrightness(sliderBrightness.Value, "Slider");
             sliderBrightness.AccessibleName = Properties.Strings.LaptopBacklight + ": " + sliderBrightness.Value;
         }

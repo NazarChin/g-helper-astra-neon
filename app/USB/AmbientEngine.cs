@@ -9,6 +9,8 @@ internal sealed class AmbientEngine : IDisposable
 {
     internal readonly int Interval;
     internal readonly bool Primary;
+    internal readonly AuraSpeed Speed;
+    internal readonly int RefreshSetting;
     internal int Zones => latest.Length;
     private readonly int tau;
     private readonly bool acpi;
@@ -24,6 +26,8 @@ internal sealed class AmbientEngine : IDisposable
         Action<Color[], bool> write, bool primary = false)
     {
         Primary = primary;
+        Speed = speed;
+        RefreshSetting = refresh;
         this.acpi = acpi;
         this.active = active;
         this.write = write;

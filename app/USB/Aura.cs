@@ -98,6 +98,7 @@ namespace GHelper.USB
 
         internal static void SetDisplayOff(bool value)
         {
+            if (displayOff == value) return;
             displayOff = value;
             InvalidateAmbient();
         }
@@ -432,18 +433,26 @@ namespace GHelper.USB
 
         public static void ApplyBrightness(int brightness, string log = "Backlight")
         {
-            if (brightness == 0) backlight = false;
+            if (brightness <= 0) backlight = false;
 
             DirectBrightness(brightness, log);
+            SyncBacklight(brightness);
             if (AppConfig.IsAlly()) ApplyAura();
+        }
 
-            if (brightness > 0)
+        internal static void SyncBacklight(int brightness)
+        {
+            if (brightness <= 0)
             {
-                if (!backlight) initDirect = true;
-                backlight = true;
-                lock (ambientLock) ambient?.Refresh();
-                if (Mode == AuraMode.GRADIENT || Mode == AuraMode.CUSTOM) ApplyAura();
+                backlight = false;
+                lock (ambientLock) StopAmbient();
+                return;
             }
+
+            if (!backlight) initDirect = true;
+            backlight = true;
+            lock (ambientLock) SyncAmbient();
+            if (Mode == AuraMode.GRADIENT || Mode == AuraMode.CUSTOM) ApplyAura();
         }
 
         public static void DirectBrightness(int brightness, string log)
@@ -950,32 +959,52 @@ namespace GHelper.USB
             PeripheralsProvider.UpdateAulaAmbient(shutdown: true);
         }
 
+        private static bool LaptopAmbientActive =>
+            !exiting && Mode == AuraMode.AMBIENT && backlight && !AmbientPaused && InputDispatcher.backlightActivity;
+
+        private static void SyncAmbient()
+        {
+            if (!LaptopAmbientActive)
+            {
+                StopAmbient();
+                return;
+            }
+
+            int refresh = AppConfig.Get("aura_refresh", -1);
+            if (ambient != null && ambient.Speed == Speed && ambient.RefreshSetting == refresh)
+            {
+                ambient.Refresh();
+                return;
+            }
+
+            StopAmbient();
+            ambient = new AmbientEngine(Speed, refresh, isACPI, isStrix ? 8 : 1,
+                () => backlight && !AmbientPaused && InputDispatcher.backlightActivity,
+                (colors, init) =>
+                {
+                    if (colors.Length == 1) ApplyDirect(colors[0], init);
+                    else ApplyDirect(colors, init);
+                });
+        }
+
         internal static void InvalidateAmbient()
         {
+            if (!AmbientPaused) AmbientHub.Rebind();
+            lock (ambientLock) SyncAmbient();
             PeripheralsProvider.UpdateAulaAmbient();
-            AmbientHub.Rebind();
+            if (AmbientPaused) AmbientHub.Rebind();
         }
 
         internal static void SuspendAmbient(bool value)
         {
+            if (suspended == value) return;
             suspended = value;
             InvalidateAmbient();
         }
 
         private static void StartAmbient()
         {
-            lock (ambientLock)
-            {
-                if (exiting || Mode != AuraMode.AMBIENT) return;
-                StopAmbient();
-                ambient = new AmbientEngine(Speed, AppConfig.Get("aura_refresh", -1), isACPI, isStrix ? 8 : 1,
-                    () => backlight && !AmbientPaused && InputDispatcher.backlightActivity,
-                    (colors, init) =>
-                    {
-                        if (colors.Length == 1) ApplyDirect(colors[0], init);
-                        else ApplyDirect(colors, init);
-                    });
-            }
+            lock (ambientLock) SyncAmbient();
         }
 
         public static void ApplyAura()

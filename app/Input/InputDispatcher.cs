@@ -1150,8 +1150,8 @@ namespace GHelper.Input
         public static void SetBacklightAuto()
         {
             if (lidClose || tentMode) return;
-            Aura.ApplyBrightness(GetBacklight(), "Auto");
             backlightActivity = true;
+            Aura.ApplyBrightness(GetBacklight(), "Auto");
             AmbientLight.Reset();
         }
 
@@ -1182,9 +1182,15 @@ namespace GHelper.Input
             var extraForm = Program.settingsForm.extraForm;
             if (extraForm != null && extraForm.Text != "") extraForm.VisualiseBacklight(backlight);
 
+            if (backlight > 0) backlightActivity = true;
+
             if (force || !AsusService.IsAsusOptimizationRunning())
             {
                 Aura.ApplyBrightness(backlight, "HotKey");
+            }
+            else
+            {
+                Aura.SyncBacklight(backlight);
             }
 
             if (!AsusService.IsOSDRunning())

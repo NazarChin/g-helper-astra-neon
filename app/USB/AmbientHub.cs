@@ -197,6 +197,7 @@ internal static class AmbientHub
             }
             finally
             {
+                if (logged) Logger.WriteLine($"Ambient DXGI stopped: {screen.DeviceName}");
                 dxgi?.Dispose();
                 gdi?.Dispose();
             }
